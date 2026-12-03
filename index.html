@@ -6,6 +6,9 @@
     <title>金牛頓企業管理入口網 | 公司活動行事曆</title>
     <!-- 網頁瀏覽器分頁小圖示 (Favicon) -->
     <link rel="icon" type="image/png" href="https://king-newton.github.io/dashboard/icon-standard.png">
+    <!-- 提前建立連線，加快行事曆與外部資源載入 -->
+    <link rel="preconnect" href="https://king-newton.github.io" crossorigin>
+    <link rel="dns-prefetch" href="https://king-newton.github.io">
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
@@ -159,8 +162,18 @@
     </header>
 
     <!-- 3. 中間嵌入整頁行事曆 -->
-    <main id="middle-container">
-        <iframe id="calendar-iframe" src="https://king-newton.github.io/company-calendar/" title="公司活動行事曆" class="w-full h-full border-0"></iframe>
+    <main id="middle-container" class="relative">
+        <div id="calendar-loading" class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-white text-xs text-slate-400 z-10 transition-opacity duration-200">
+            <i class="fa-solid fa-spinner fa-spin text-base text-[#00a600]"></i>
+            <span>行事曆載入中...</span>
+        </div>
+        <iframe
+            id="calendar-iframe"
+            src="https://king-newton.github.io/company-calendar/"
+            title="公司活動行事曆"
+            class="w-full h-full border-0"
+            onload="hideCalendarLoading()">
+        </iframe>
     </main>
 
     <!-- 📝 工作日誌浮動輸入視窗 -->
@@ -252,11 +265,11 @@
                 </div>
                 <span class="text-[10px] text-slate-700 font-semibold mt-0.5">產業情報</span>
             </a>
-            <a href="https://myezlife.com/index_news.html" target="_blank" class="flex flex-col items-center justify-center text-decoration-none group">
+            <a href="https://king-newton.github.io/company-calendar/index.html" target="_blank" class="flex flex-col items-center justify-center text-decoration-none group">
                 <div class="app-box bg-gradient-to-br from-pink-500 to-rose-700 text-white">
                     <i class="fa-solid fa-calendar-days"></i>
                 </div>
-                <span class="text-[10px] text-slate-700 font-semibold mt-0.5">焦點新聞</span>
+                <span class="text-[10px] text-slate-700 font-semibold mt-0.5">活動行事曆</span>
             </a>
         </div>
     </nav>
@@ -281,6 +294,16 @@
             { id: "E035", name: "戴政宏" },
             { id: "E036", name: "詹淑敏" }
         ];
+
+        // 隱藏行事曆載入提示
+        function hideCalendarLoading() {
+            const loader = document.getElementById('calendar-loading');
+            if (!loader) return;
+            loader.style.opacity = '0';
+            setTimeout(() => {
+                loader.style.display = 'none';
+            }, 200);
+        }
 
         // 取得今日 YYYY-MM-DD
         function getTodayDateString() {
@@ -344,6 +367,11 @@
                 closeWorklogModal();
                 const iframe = document.getElementById('calendar-iframe');
                 if (iframe && iframe.src) {
+                    const loader = document.getElementById('calendar-loading');
+                    if (loader) {
+                        loader.style.display = 'flex';
+                        requestAnimationFrame(() => { loader.style.opacity = '1'; });
+                    }
                     iframe.src = iframe.src;
                 }
             } catch (err) {
@@ -427,3 +455,6 @@
     </script>
 </body>
 </html>
+```[cite: 2]
+
+若部署後發現行事曆畫面本身還是等資料很久才出現，也可以把 `company-calendar` 頁面的抓取邏輯貼出來，我幫您看看內部能否加上快取或減少請求次數[cite: 2]。
