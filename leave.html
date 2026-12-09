@@ -193,7 +193,10 @@
 
     <script>
         const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycby5eWga0igixQ-bkyFwx1f1-t455YhWClHs7NKOL4YUkyD-bZjdQE8YYwT5eafa3ELY-w/exec";
-        const LEAVE_CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vSk18e6JMlqZrTZkMdMybrvXSX-HuZ5vLTawqbU116-Xwd9DHUf25hAjOO7HxQ6mJ6E6K0ll8Eu-Iy8/pub?gid=0&single=true&output=csv";
+        // 1. 舊請假資料表：《人員請假資訊》(工作表1, gid=0)
+        const OLD_LEAVE_CSV_URL = "https://docs.google.com/spreadsheets/d/1rfoq9wkkoWflV4kAS0xtM642JOqaozvPpZ0P6evc8dM/export?format=csv&gid=0";
+        // 2. 新線上簽核請假表：《員工請假流程》(請假紀錄, gid=1188878319)
+        const NEW_LEAVE_CSV_URL = "https://docs.google.com/spreadsheets/d/1fkG2UkgyN9YRvC-GiLqiuVphxXmQSsxVHHa_uVtbPGM/export?format=csv&gid=1188878319";
 
         const MANAGER_PHONES = {
             "ERIC": "",
@@ -213,29 +216,66 @@
                 .replace(/'/g, '&#39;');
         }
 
-        // 解析 CSV 列（支援雙引號內含逗號）
-        function parseCsvLine(line) {
-            const result = [];
+        // 解析 CSV 列（支援雙引號內含逗號與換行）
+        function parseCsvRows(csvText) {
+            const rows = [];
+            let row = [];
             let current = '';
             let inQuotes = false;
-            for (let i = 0; i < line.length; i++) {
-                const ch = line[i];
+
+            for (let i = 0; i < csvText.length; i++) {
+                const ch = csvText[i];
                 if (ch === '"') {
-                    if (inQuotes && line[i + 1] === '"') {
+                    if (inQuotes && csvText[i + 1] === '"') {
                         current += '"';
                         i++;
                     } else {
                         inQuotes = !inQuotes;
                     }
                 } else if (ch === ',' && !inQuotes) {
-                    result.push(current.trim());
+                    row.push(current.trim());
+                    current = '';
+                } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
+                    if (ch === '\r' && csvText[i + 1] === '\n') i++;
+                    row.push(current.trim());
+                    if (row.some(cell => cell !== '')) rows.push(row);
+                    row = [];
                     current = '';
                 } else {
                     current += ch;
                 }
             }
-            result.push(current.trim());
-            return result;
+            if (current.length > 0 || row.length > 0) {
+                row.push(current.trim());
+                if (row.some(cell => cell !== '')) rows.push(row);
+            }
+            return rows;
+        }
+
+        // 將「整天 / 半天 / 2小時 / 1 / 0.5」轉換為天數數值供統計加總
+        function parseDurationToDays(durationStr) {
+            const s = String(durationStr || '').trim();
+            if (!s) return 0;
+            if (s === '整天' || s === '全天') return 1;
+            if (s === '半天') return 0.5;
+            const hourMatch = s.match(/(\d+(?:\.\d+)?)\s*小時/);
+            if (hourMatch) return Math.round((parseFloat(hourMatch[1]) / 8) * 100) / 100;
+            const numMatch = s.match(/(\d+(?:\.\d+)?)/);
+            if (numMatch) return parseFloat(numMatch[1]);
+            return 0;
+        }
+
+        // 統一日期排序鍵 (YYYY-MM-DD HH:MM)
+        function normalizeSortDate(dateStr) {
+            const s = String(dateStr || '').trim().replace(/\//g, '-');
+            const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?/);
+            if (!m) return s;
+            const yyyy = m[1];
+            const mm = m[2].padStart(2, '0');
+            const dd = m[3].padStart(2, '0');
+            const hh = (m[4] || '00').padStart(2, '0');
+            const min = (m[5] || '00').padStart(2, '0');
+            return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
         }
 
         // 取得下一個工作日 (自動跳過週六與週日)
@@ -390,43 +430,183 @@
             daysInput.value = calculatedDays;
         }
 
-        // 直接讀取公開 CSV 統計個人歷史請假（欄位：A姓名, B事別, C開始日期, D結束日期, E時數/天數, F說明/原因）
+        // 統一解析新系統簽核狀態（讀取 J欄最終狀態 + H欄一階 + I欄二階）
+        function parseNewSheetStatus(step1, step2, finalStatus) {
+            const s1 = String(step1 || '').trim();
+            const s2 = String(step2 || '').trim();
+            const fin = String(finalStatus || '').trim();
+            const combined = `${fin} ${s2} ${s1}`;
+
+            if (/駁回|退回|不准|拒絕/.test(combined)) return "已駁回";
+            if (/已核准|核准|通過|同意|完成/.test(fin) || /已核准|核准|通過|同意|完成/.test(s2)) {
+                return "已核准";
+            }
+            if (/已核准|核准|通過|同意/.test(s1)) {
+                return "一階已核准（待二階）";
+            }
+            return fin || "審核中";
+        }
+
+        // 同時讀取兩份試算表並整合該員工今年以來的請假紀錄
+        async function loadCombinedEmployeeLeaves(empName) {
+            const records = [];
+            const nonLeaveTypes = new Set(['出差', '活動', '派駐']);
+            let newSheetLoaded = false;
+
+            // 【來源一】新系統試算表《員工請假流程》-> 請假紀錄分頁 (gid=1188878319)
+            // 欄位：A單號, B申請人姓名, C假別, D開始時間, E結束時間, F請假天數/時數, G請假事由, H一階簽核, I二階簽核, J最終狀態, K一階印章, L二階印章
+            try {
+                const resNew = await fetch(`${NEW_LEAVE_CSV_URL}&_t=${Date.now()}`);
+                if (resNew.ok) {
+                    const textNew = await resNew.text();
+                    if (textNew && !textNew.trim().startsWith('<')) {
+                        const rows = parseCsvRows(textNew);
+                        newSheetLoaded = true;
+                        for (let i = 1; i < rows.length; i++) {
+                            const cols = rows[i];
+                            const leaveId = (cols[0] || '').trim();
+                            const rowName = (cols[1] || '').trim();
+                            const rowType = (cols[2] || '').trim();
+                            const startTime = (cols[3] || '').trim();
+                            const endTime = (cols[4] || '').trim();
+                            const daysRaw = (cols[5] || '').trim();
+                            const reason = (cols[6] || '').trim();
+                            const step1 = (cols[7] || '').trim();
+                            const step2 = (cols[8] || '').trim();
+                            const finalStatus = (cols[9] || '').trim();
+
+                            if (rowName === empName && rowType && !nonLeaveTypes.has(rowType)) {
+                                records.push({
+                                    source: 'new',
+                                    id: leaveId,
+                                    dateRange: (startTime && endTime) ? `${startTime} ~ ${endTime}` : startTime,
+                                    sortDate: normalizeSortDate(startTime),
+                                    type: rowType,
+                                    daysText: daysRaw ? `${daysRaw} 天` : '',
+                                    daysNum: parseDurationToDays(daysRaw),
+                                    reason: reason || '（無說明）',
+                                    status: parseNewSheetStatus(step1, step2, finalStatus)
+                                });
+                            }
+                        }
+                    }
+                }
+            } catch (err) {
+                console.warn("讀取新試算表 CSV 失敗，嘗試 GAS 備援:", err);
+            }
+
+            // 若新試算表 CSV 尚未設為公開而讀取失敗，改走 GAS API 備援
+            if (!newSheetLoaded) {
+                try {
+                    const gasRes = await fetch(`${GAS_WEB_APP_URL}?action=getMyLeaves&name=${encodeURIComponent(empName)}&_t=${Date.now()}`);
+                    if (gasRes.ok) {
+                        const resJson = await gasRes.json();
+                        const list = Array.isArray(resJson)
+                            ? resJson
+                            : (Array.isArray(resJson.data) ? resJson.data : (Array.isArray(resJson.records) ? resJson.records : []));
+
+                        list.forEach(row => {
+                            const rowName = String(row.name || row.empName || '').trim();
+                            if (rowName === empName) {
+                                const startStr = row.startDate || row.startTime || row.time || '';
+                                const endStr = row.endDate || row.endTime || '';
+                                records.push({
+                                    source: 'new',
+                                    id: row.id || '',
+                                    dateRange: (startStr && endStr) ? `${startStr} ~ ${endStr}` : startStr,
+                                    sortDate: normalizeSortDate(startStr),
+                                    type: row.type || '請假',
+                                    daysText: row.days ? `${row.days} 天` : '',
+                                    daysNum: parseDurationToDays(row.days),
+                                    reason: row.reason || '（無說明）',
+                                    status: parseNewSheetStatus(row.step1Status, row.step2Status, row.status)
+                                });
+                            }
+                        });
+                    }
+                } catch (e) {
+                    console.warn("GAS 備援查詢略過:", e);
+                }
+            }
+
+            // 【來源二】舊請假試算表《人員請假資訊》-> 工作表1 (gid=0)
+            // 欄位：A姓名, B事別, C開始日期, D結束日期, E時數/天數, F說明/原因
+            try {
+                const resOld = await fetch(`${OLD_LEAVE_CSV_URL}&_t=${Date.now()}`);
+                if (resOld.ok) {
+                    const textOld = await resOld.text();
+                    if (textOld && !textOld.trim().startsWith('<')) {
+                        const rows = parseCsvRows(textOld);
+                        for (let i = 1; i < rows.length; i++) {
+                            const cols = rows[i];
+                            const rowName = (cols[0] || '').trim();
+                            const rowType = (cols[1] || '').trim();
+                            const startDate = (cols[2] || '').trim();
+                            const endDate = (cols[3] || '').trim();
+                            const duration = (cols[4] || '').trim();
+                            const reason = (cols[5] || '').trim();
+
+                            if (rowName === empName && rowType && !nonLeaveTypes.has(rowType)) {
+                                const dateText = (startDate && endDate && startDate !== endDate)
+                                    ? `${startDate} ~ ${endDate}`
+                                    : (startDate || '未記錄日期');
+
+                                records.push({
+                                    source: 'old',
+                                    id: '',
+                                    dateRange: dateText,
+                                    sortDate: normalizeSortDate(startDate),
+                                    type: rowType,
+                                    daysText: duration,
+                                    daysNum: parseDurationToDays(duration),
+                                    reason: reason || '（無說明）',
+                                    status: '已核准（歷史紀錄）'
+                                });
+                            }
+                        }
+                    }
+                }
+            } catch (err) {
+                console.warn("讀取舊試算表 CSV 失敗:", err);
+            }
+
+            // 依日期由新到舊排序
+            records.sort((a, b) => String(b.sortDate).localeCompare(String(a.sortDate)));
+            return records;
+        }
+
+        // 統計個人今年以來（合併新舊兩表）的請假統計
         async function fetchPersonalLeaveStats(name) {
             const summaryDiv = document.getElementById('leaveSummaryCard');
 
             try {
-                const csvUrl = `${LEAVE_CSV_URL}&_t=${Date.now()}`;
-                const response = await fetch(csvUrl);
-                if (!response.ok) throw new Error("CSV HTTP " + response.status);
-                const csvText = await response.text();
-                if (!csvText || csvText.trim().startsWith('<')) throw new Error("非 CSV 內容");
+                const allRecords = await loadCombinedEmployeeLeaves(name);
+                // 只統計「已核准」與「審核中」的有效請假（排除已駁回）
+                const validRecords = allRecords.filter(r => r.status !== '已駁回');
 
-                const rows = csvText.split(/\r?\n/).filter(r => r.trim()).map(parseCsvLine);
-                const stats = {};
-                let totalRecords = 0;
+                if (validRecords.length > 0) {
+                    const stats = {};
+                    let totalDays = 0;
 
-                for (let i = 1; i < rows.length; i++) {
-                    const cols = rows[i];
-                    const rowName = (cols[0] || '').trim();
-                    const rowType = (cols[1] || '').trim();
-                    // 排除出差與公司活動，只統計請假類別
-                    if (rowName === name && rowType && rowType !== '出差' && rowType !== '活動' && rowType !== '派駐') {
-                        totalRecords++;
-                        stats[rowType] = (stats[rowType] || 0) + 1;
-                    }
-                }
+                    validRecords.forEach(r => {
+                        // 將「特休」與「特休假」合併統計
+                        const normalizedType = r.type === '特休' ? '特休假' : r.type;
+                        if (!stats[normalizedType]) stats[normalizedType] = { count: 0, days: 0 };
+                        stats[normalizedType].count += 1;
+                        stats[normalizedType].days = Math.round((stats[normalizedType].days + r.daysNum) * 100) / 100;
+                        totalDays = Math.round((totalDays + r.daysNum) * 100) / 100;
+                    });
 
-                if (totalRecords > 0) {
-                    const detailHtml = Object.entries(stats).map(([type, count]) => 
-                        `<span class="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-semibold mr-1.5">${escapeHtml(type)}: ${count} 次</span>`
+                    const detailHtml = Object.entries(stats).map(([type, info]) =>
+                        `<span class="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-semibold">${escapeHtml(type)}: ${info.count} 次 (${info.days} 天)</span>`
                     ).join('');
 
                     summaryDiv.innerHTML = `
                         <div class="flex justify-between items-center font-bold text-emerald-800">
-                            <span>👤 ${escapeHtml(name)} 歷史請假紀錄統計</span>
-                            <span class="text-xs bg-emerald-600 text-white px-2 py-0.5 rounded-full">共 ${totalRecords} 筆記錄</span>
+                            <span>👤 ${escapeHtml(name)} 今年度請假累計（含新舊試算表）</span>
+                            <span class="text-xs bg-emerald-600 text-white px-2 py-0.5 rounded-full">共 ${validRecords.length} 筆 / ${totalDays} 天</span>
                         </div>
-                        <div class="pt-1 flex flex-wrap gap-1">
+                        <div class="pt-1 flex flex-wrap gap-1.5">
                             ${detailHtml}
                         </div>
                     `;
@@ -442,26 +622,7 @@
             }
         }
 
-        // 統一解析簽核狀態顯示文字
-        function normalizeLeaveStatus(item, isLegacyApprovedSheet = false) {
-            if (isLegacyApprovedSheet) return "已核准（歷史紀錄）";
-
-            const s2 = String(item.step2Status || '').trim();
-            const s1 = String(item.step1Status || '').trim();
-            const raw = String(item.status || '').trim();
-            const combined = `${raw} ${s2} ${s1}`;
-
-            if (/駁回|退回|不准|拒絕/.test(combined)) return "已駁回";
-            if (/二階.*核准|已核准|核准|通過|同意|完成/.test(s2) || /已核准|核准|通過|同意|完成/.test(raw)) {
-                return "已核准";
-            }
-            if (/核准|通過|同意/.test(s1)) {
-                return "一階已核准（待二階）";
-            }
-            return raw || "審核中";
-        }
-
-        // 查詢登入者個人的請假申請紀錄（合併 GAS 線上簽核資料 + 人員請假資訊歷史表）
+        // 查詢登入者個人的請假申請紀錄（合併兩份試算表）
         async function fetchMyLeaveRecords() {
             const empName = (document.getElementById('empName').value || localStorage.getItem('king_newton_emp_name') || '').trim();
             const container = document.getElementById('myLeaveRecordsArea');
@@ -472,89 +633,14 @@
                 return;
             }
 
-            container.innerHTML = `<div class="text-center text-slate-400 text-sm py-4">⏳ 正在查詢「${escapeHtml(empName)}」的請假申請紀錄...</div>`;
+            container.innerHTML = `<div class="text-center text-slate-400 text-sm py-4">⏳ 正在整合查詢「${escapeHtml(empName)}」今年以來的請假紀錄...</div>`;
 
-            const combinedRecords = [];
-
-            // 1. 嘗試向 GAS 抓取線上申請/簽核資料
             try {
-                const gasUrl = `${GAS_WEB_APP_URL}?action=getMyLeaves&name=${encodeURIComponent(empName)}&_t=${Date.now()}`;
-                const response = await fetch(gasUrl);
-                if (response.ok) {
-                    const resJson = await response.json();
-                    const list = Array.isArray(resJson)
-                        ? resJson
-                        : (Array.isArray(resJson.data) ? resJson.data : (Array.isArray(resJson.records) ? resJson.records : []));
-
-                    list.forEach(row => {
-                        const rowName = String(row.name || row.empName || '').trim();
-                        if (rowName === empName) {
-                            combinedRecords.push({
-                                id: row.id || '',
-                                dateRange: row.startDate && row.endDate
-                                    ? `${row.startDate} ~ ${row.endDate}`
-                                    : (row.time || row.startTime || ''),
-                                sortDate: row.startDate || row.time || '',
-                                type: row.type || '請假',
-                                days: row.days ? `${row.days} 天` : '',
-                                reason: row.reason || '',
-                                status: normalizeLeaveStatus(row, false)
-                            });
-                        }
-                    });
-                }
+                const records = await loadCombinedEmployeeLeaves(empName);
+                renderMyLeaveRecords(records, empName);
             } catch (err) {
-                console.warn("GAS 個人請假查詢未啟用或逾時:", err);
+                container.innerHTML = `<div class="text-center text-rose-500 text-sm py-3">⚠️ 讀取失敗：${escapeHtml(err.message)}</div>`;
             }
-
-            // 2. 讀取「人員請假資訊」試算表（A姓名, B事別, C開始日期, D結束日期, E時數/天數, F說明/原因）
-            try {
-                const csvUrl = `${LEAVE_CSV_URL}&_t=${Date.now()}`;
-                const csvRes = await fetch(csvUrl);
-                if (csvRes.ok) {
-                    const csvText = await csvRes.text();
-                    if (csvText && !csvText.trim().startsWith('<')) {
-                        const rows = csvText.split(/\r?\n/).filter(r => r.trim()).map(parseCsvLine);
-                        for (let i = 1; i < rows.length; i++) {
-                            const cols = rows[i];
-                            const rowName = (cols[0] || '').trim();
-                            const rowType = (cols[1] || '').trim();
-                            const startDate = (cols[2] || '').trim();
-                            const endDate = (cols[3] || '').trim();
-                            const duration = (cols[4] || '').trim();
-                            const reason = (cols[5] || '').trim();
-
-                            // 只取該員工本人的假別（排除出差、活動、派駐）
-                            if (rowName === empName && rowType && rowType !== '出差' && rowType !== '活動' && rowType !== '派駐') {
-                                const dateText = (startDate && endDate && startDate !== endDate)
-                                    ? `${startDate} ~ ${endDate}`
-                                    : (startDate || '未記錄日期');
-
-                                combinedRecords.push({
-                                    id: '',
-                                    dateRange: dateText,
-                                    sortDate: startDate || '',
-                                    type: rowType,
-                                    days: duration,
-                                    reason: reason || '（無說明）',
-                                    status: normalizeLeaveStatus({}, true)
-                                });
-                            }
-                        }
-                    }
-                }
-            } catch (err) {
-                console.error("Query CSV leave records error:", err);
-                if (!combinedRecords.length) {
-                    container.innerHTML = `<div class="text-center text-rose-500 text-sm py-3">⚠️ 無法讀取個人請假紀錄：${escapeHtml(err.message)}</div>`;
-                    return;
-                }
-            }
-
-            // 依日期新到舊排序
-            combinedRecords.sort((a, b) => String(b.sortDate).localeCompare(String(a.sortDate)));
-
-            renderMyLeaveRecords(combinedRecords, empName);
         }
 
         function renderMyLeaveRecords(records, empName) {
@@ -565,12 +651,17 @@
                 return;
             }
 
-            const recent = records.slice(0, 15);
-            container.innerHTML = recent.map(item => {
+            const headerHtml = `
+                <div class="flex justify-between items-center text-xs text-slate-500 px-1 pb-1">
+                    <span>共查到 <strong>${records.length}</strong> 筆今年度請假紀錄（依日期由新到舊排序）</span>
+                </div>
+            `;
+
+            const listHtml = records.map(item => {
                 const idText = item.id ? `單號：${escapeHtml(item.id)} · ` : '';
                 const dateText = escapeHtml(item.dateRange || '');
                 const typeText = escapeHtml(item.type || '請假');
-                const daysText = item.days ? `${escapeHtml(item.days)} · ` : '';
+                const daysText = item.daysText ? `${escapeHtml(item.daysText)} · ` : '';
                 const reasonText = escapeHtml(item.reason || '');
                 const statusRaw = String(item.status || '審核中');
                 const statusText = escapeHtml(statusRaw);
@@ -593,6 +684,8 @@
                     </div>
                 `;
             }).join('');
+
+            container.innerHTML = headerHtml + listHtml;
         }
 
         function switchTab(tab) {
