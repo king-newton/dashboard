@@ -163,6 +163,17 @@
             </div>
         </section>
 
+        <!-- 個人出差申請紀錄查詢專區 -->
+        <section class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200 space-y-4 text-center">
+            <h3 class="text-base font-bold text-slate-800 flex items-center justify-center gap-2">
+                <i class="fa-solid fa-briefcase text-[#00a600]"></i> 個人出差申請紀錄查詢
+            </h3>
+            <button type="button" onclick="fetchMyTripRecords()" class="w-full bg-[#0284c7] hover:bg-[#0369a1] text-white font-bold py-2.5 px-4 rounded-xl shadow-sm transition text-xs sm:text-sm cursor-pointer">
+                🔍 查詢我的出差紀錄
+            </button>
+            <div id="myTripRecordsArea" class="mt-3 text-left space-y-2.5 text-xs"></div>
+        </section>
+
     </main>
 
     <script>
@@ -213,6 +224,16 @@
         const DEFAULT_ADMIN_USER = { id: "E020", name: "ERIC" };
         let currentUser = { id: DEFAULT_ADMIN_USER.id, name: DEFAULT_ADMIN_USER.name };
         let calculatedDays = 0;
+        let hasQueriedTripRecords = false;
+
+        function escapeHtml(str) {
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
 
         function openWhatsAppMessage(targetName, messageText) {
             const phone = (targetName && MANAGER_PHONES[targetName]) ? String(MANAGER_PHONES[targetName]).replace(/[^0-9]/g, "") : "";
@@ -375,32 +396,16 @@
             }
 
             const possibleAuthKeys = [
-                'king_newton_auth',
-                'isAuth',
-                'is_auth',
-                'portal_auth',
-                'auth_status',
-                'logged_in',
-                'isLoggedIn'
+                'king_newton_auth', 'isAuth', 'is_auth', 'portal_auth',
+                'auth_status', 'logged_in', 'isLoggedIn'
             ];
             const possibleIdKeys = [
-                'king_newton_emp_id',
-                'empId',
-                'emp_id',
-                'employeeId',
-                'employee_id',
-                'userId',
-                'user_id'
+                'king_newton_emp_id', 'empId', 'emp_id', 'employeeId',
+                'employee_id', 'userId', 'user_id'
             ];
             const possibleNameKeys = [
-                'king_newton_emp_name',
-                'empName',
-                'emp_name',
-                'employeeName',
-                'employee_name',
-                'userName',
-                'user_name',
-                'name'
+                'king_newton_emp_name', 'empName', 'emp_name', 'employeeName',
+                'employee_name', 'userName', 'user_name', 'name'
             ];
 
             const cookieMap = readCookieMap();
@@ -477,11 +482,11 @@
             const text = String(rawText || "").trim();
             if (!text) return { empId: "", empName: "" };
 
-            const idMatch = text.match(/(E\d{2,4})/i);
+            const idMatch = text.match(/ (E\d{2,4}) /i);
             const foundId = idMatch ? idMatch[1].toUpperCase() : resolveEmpIdFromName(text);
 
             let cleanedName = text
-                .replace(/(E\d{2,4})/ig, "")
+                .replace(/ (E\d{2,4}) /ig, "")
                 .replace(/[\(\)\-\/\:\|，,]/g, " ")
                 .trim();
 
@@ -580,7 +585,7 @@
                 }
 
                 if (!foundId && (keyStr.includes("id") || keyStr.includes("emp") || keyStr.includes("user") || keyStr.includes("account") || keyStr.includes("login"))) {
-                    const idMatch = valStr.match(/(E\d{2,4})/i);
+                    const idMatch = valStr.match(/ (E\d{2,4}) /i);
                     if (idMatch) {
                         foundId = idMatch[1].toUpperCase();
                     } else if (/^E\d{2,4}$/i.test(valStr)) {
@@ -784,6 +789,11 @@
                 refreshProxyOptions();
                 btn.disabled = false;
                 btn.innerText = "送出出差申請";
+
+                if (hasQueriedTripRecords) {
+                    setTimeout(fetchMyTripRecords, 1500);
+                }
+
                 switchTab('review');
                 setTimeout(loadTripRecords, 1500);
             }).catch(err => {
@@ -791,6 +801,77 @@
                 btn.disabled = false;
                 btn.innerText = "送出出差申請";
             });
+        }
+
+        // 查詢登入者個人的出差申請紀錄
+        function fetchMyTripRecords() {
+            const container = document.getElementById('myTripRecordsArea');
+            const targetName = String(currentUser.name || '').trim();
+            const targetId = String(currentUser.id || '').trim().toUpperCase();
+            hasQueriedTripRecords = true;
+
+            if (!targetName && !targetId) {
+                container.innerHTML = `<div class="text-center text-slate-500 py-3">⚠️ 找不到登入者身分，請重新登入。</div>`;
+                return;
+            }
+
+            container.innerHTML = `<div class="text-center text-slate-400 py-4">⏳ 正在查詢「${escapeHtml(targetName || targetId)}」的出差申請紀錄...</div>`;
+
+            const sep = GAS_WEB_APP_URL.includes('?') ? '&' : '?';
+            fetch(`${GAS_WEB_APP_URL}${sep}action=getBusinessTrips&t=${Date.now()}`)
+                .then(res => {
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    return res.json();
+                })
+                .then(result => {
+                    const list = (result && result.status === 'success' && Array.isArray(result.data))
+                        ? result.data
+                        : [];
+
+                    const mine = list
+                        .filter(item => {
+                            const rowName = String(item.empName || '').trim();
+                            const rowId = String(item.empId || '').trim().toUpperCase();
+                            return (targetName && rowName === targetName) || (targetId && rowId === targetId);
+                        })
+                        .reverse();
+
+                    renderMyTripRecords(mine, targetName || targetId);
+                })
+                .catch(err => {
+                    console.error('Query my trip records error:', err);
+                    container.innerHTML = `<div class="text-center text-rose-500 py-3">⚠️ 無法讀取個人出差紀錄，請稍後再試。</div>`;
+                });
+        }
+
+        function renderMyTripRecords(records, displayUser) {
+            const container = document.getElementById('myTripRecordsArea');
+
+            if (!records.length) {
+                container.innerHTML = `<div class="text-center text-slate-500 py-3">查無「${escapeHtml(displayUser)}」的出差申請紀錄。</div>`;
+                return;
+            }
+
+            const recent = records.slice(0, 10);
+            container.innerHTML = recent.map(item => {
+                const statusRaw = String(item.status || '待一階簽核');
+                let badgeClass = 'bg-amber-100 text-amber-800';
+                if (statusRaw.includes('核准')) badgeClass = 'bg-emerald-100 text-emerald-800';
+                else if (statusRaw.includes('駁回')) badgeClass = 'bg-rose-100 text-rose-800';
+                else if (statusRaw.includes('二階') || statusRaw === '審核中') badgeClass = 'bg-sky-100 text-sky-800';
+
+                return `
+                    <div class="border border-slate-200 bg-slate-50 rounded-xl p-3.5 space-y-1.5">
+                        <div class="flex justify-between items-center font-bold text-slate-800">
+                            <span>${escapeHtml(item.startDate || '')} ~ ${escapeHtml(item.endDate || '')} (${escapeHtml(item.days || '')}天)</span>
+                            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold ${badgeClass}">${escapeHtml(statusRaw)}</span>
+                        </div>
+                        <div class="text-slate-700 font-medium">📍 ${escapeHtml(item.route || '')} (${escapeHtml(item.transport || '')}) · ${escapeHtml(item.factory || '')}廠</div>
+                        <div class="text-slate-600">📝 ${escapeHtml(item.reason || '')}</div>
+                        ${item.note ? `<div class="text-slate-600 text-[11px] bg-slate-100 p-1.5 rounded"><strong>簽核備註：</strong>${escapeHtml(item.note)}</div>` : ''}
+                    </div>
+                `;
+            }).join('');
         }
 
         function handleReview(tripId, empId, applicantName, factory, route, days, startDate, stage, decision) {
@@ -863,6 +944,10 @@
                     if (confirm("是否立即開啟 WhatsApp 傳送本次簽核結果通知？")) {
                         openWhatsAppMessage("", waText);
                     }
+                }
+
+                if (hasQueriedTripRecords) {
+                    setTimeout(fetchMyTripRecords, 1500);
                 }
 
                 setTimeout(loadTripRecords, 1500);
