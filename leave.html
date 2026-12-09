@@ -16,7 +16,7 @@
 <body class="bg-slate-100 min-h-screen p-4 md:p-8">
 
     <!-- 隱藏的 Iframe，用來接收 GAS 表單提交回應，徹底避開 CORS 阻擋 -->
-    <iframe name="hidden_iframe" id="hidden_iframe" style="display:none;" onload="if(submitted) { handleFormSuccess(); }"></iframe>
+    <iframe name="hidden_iframe" id="hidden_iframe" style="display:none;" onload="if(window.submitted) { handleFormSuccess(); }"></iframe>
 
     <div class="max-w-4xl mx-auto space-y-6">
         
@@ -201,7 +201,7 @@
             "楊添仰": ""
         };
 
-        let submitted = false;
+        window.submitted = false;
         let hasQueriedLeaveRecords = false;
 
         function escapeHtml(str) {
@@ -211,6 +211,31 @@
                 .replace(/>/g, '&gt;')
                 .replace(/"/g, '&quot;')
                 .replace(/'/g, '&#39;');
+        }
+
+        // 解析 CSV 列（支援雙引號內含逗號）
+        function parseCsvLine(line) {
+            const result = [];
+            let current = '';
+            let inQuotes = false;
+            for (let i = 0; i < line.length; i++) {
+                const ch = line[i];
+                if (ch === '"') {
+                    if (inQuotes && line[i + 1] === '"') {
+                        current += '"';
+                        i++;
+                    } else {
+                        inQuotes = !inQuotes;
+                    }
+                } else if (ch === ',' && !inQuotes) {
+                    result.push(current.trim());
+                    current = '';
+                } else {
+                    current += ch;
+                }
+            }
+            result.push(current.trim());
+            return result;
         }
 
         // 取得下一個工作日 (自動跳過週六與週日)
@@ -248,7 +273,6 @@
             updateManagerNameOptions();
             fetchPersonalLeaveStats(loggedInName);
 
-            // 若非主管或管理者 (ERIC)，直接隱藏「主管簽核儀表板」頁籤，防止一般員工切換
             const isManager = ['ERIC', '李彥綸', '楊添仰'].includes(loggedInName);
             if (!isManager) {
                 const approveTabBtn = document.getElementById('tab-approve');
@@ -258,7 +282,6 @@
             }
         });
 
-        // 登出系統函式
         function logoutSystem() {
             if (confirm("確定要登出系統嗎？")) {
                 localStorage.removeItem('king_newton_auth');
@@ -267,7 +290,6 @@
             }
         }
 
-        // 動態依據登入者身分產生對應的主管選項
         function updateManagerNameOptions() {
             const loggedInName = localStorage.getItem('king_newton_emp_name');
             const step = document.getElementById('managerStep').value;
@@ -320,7 +342,6 @@
             calculateLeaveDuration(startDate, startTime, endDate, endTime);
         }
 
-        // 計算請假天數 (排除週末、扣除 12:00-13:30 午休、以 08:30-18:00 間 8 小時為 1 天)
         function calculateLeaveDuration(sDateStr, sTimeStr, eDateStr, eTimeStr) {
             const daysInput = document.getElementById('leaveDays');
             
@@ -370,26 +391,23 @@
             daysInput.value = calculatedDays;
         }
 
+        // 直接讀取公開 CSV 統計個人歷史請假（不走 allorigins 代理）
         async function fetchPersonalLeaveStats(name) {
             const summaryDiv = document.getElementById('leaveSummaryCard');
 
             try {
-                const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(LEAVE_CSV_URL)}`;
-                const response = await fetch(proxyUrl);
-                const data = await response.json();
-                
-                if (!data.contents) throw new Error("無效資料");
+                const csvUrl = `${LEAVE_CSV_URL}&_t=${Date.now()}`;
+                const response = await fetch(csvUrl);
+                if (!response.ok) throw new Error("CSV HTTP " + response.status);
+                const csvText = await response.text();
+                if (!csvText || csvText.trim().startsWith('<')) throw new Error("非 CSV 內容");
 
-                const rows = data.contents.split(/\r?\n/).map(row => row.split(','));
+                const rows = csvText.split(/\r?\n/).filter(r => r.trim()).map(parseCsvLine);
                 const stats = {};
                 let totalRecords = 0;
 
                 for (let i = 1; i < rows.length; i++) {
-                    const row = rows[i];
-                    if (row.length < 2) continue;
-
-                    const rowContent = row[1] ? row[1].replaceAll('"', '').trim() : '';
-
+                    const rowContent = rows[i].join(' ');
                     if (rowContent.includes(name)) {
                         totalRecords++;
                         let type = "其他請假";
@@ -404,12 +422,12 @@
 
                 if (totalRecords > 0) {
                     const detailHtml = Object.entries(stats).map(([type, count]) => 
-                        `<span class="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-semibold mr-1.5">${type}: ${count} 次</span>`
+                        `<span class="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-semibold mr-1.5">${escapeHtml(type)}: ${count} 次</span>`
                     ).join('');
 
                     summaryDiv.innerHTML = `
                         <div class="flex justify-between items-center font-bold text-emerald-800">
-                            <span>👤 ${name} 歷史請假紀錄統計</span>
+                            <span>👤 ${escapeHtml(name)} 歷史請假紀錄統計</span>
                             <span class="text-xs bg-emerald-600 text-white px-2 py-0.5 rounded-full">共 ${totalRecords} 筆記錄</span>
                         </div>
                         <div class="pt-1 flex flex-wrap gap-1">
@@ -421,15 +439,14 @@
                     summaryDiv.innerHTML = '';
                     summaryDiv.classList.add('hidden');
                 }
-
             } catch (error) {
-                console.error("讀取請假統計失敗:", error);
+                console.warn("讀取請假統計略過:", error);
                 summaryDiv.innerHTML = '';
                 summaryDiv.classList.add('hidden');
             }
         }
 
-        // 查詢登入者個人的請假申請紀錄
+        // 查詢登入者個人的請假申請紀錄（先試 GAS getMyLeaves，失敗或無資料時改直讀 CSV）
         async function fetchMyLeaveRecords() {
             const empName = (document.getElementById('empName').value || localStorage.getItem('king_newton_emp_name') || '').trim();
             const container = document.getElementById('myLeaveRecordsArea');
@@ -452,30 +469,33 @@
                         : (Array.isArray(resJson.data) ? resJson.data : (Array.isArray(resJson.records) ? resJson.records : []));
 
                     const mine = list
-                        .filter(row => String(row.name || row.empName || '').trim() === empName)
+                        .filter(row => {
+                            const rowName = String(row.name || row.empName || '').trim();
+                            return rowName === empName || JSON.stringify(row).includes(empName);
+                        })
                         .reverse();
 
-                    if (mine.length > 0 || (resJson && resJson.status === 'success')) {
+                    if (mine.length > 0) {
                         renderMyLeaveRecords(mine, empName);
                         return;
                     }
                 }
             } catch (err) {
-                console.warn("GAS 個人請假查詢改走 CSV 備援:", err);
+                console.warn("GAS 個人請假查詢未啟用或逾時，改直讀 CSV:", err);
             }
 
-            // 備援：從公開 CSV 擷取包含該員工姓名的列
             try {
-                const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(LEAVE_CSV_URL)}`;
-                const csvRes = await fetch(proxyUrl);
-                const csvData = await csvRes.json();
-                if (!csvData.contents) throw new Error("無 CSV 資料");
+                const csvUrl = `${LEAVE_CSV_URL}&_t=${Date.now()}`;
+                const csvRes = await fetch(csvUrl);
+                if (!csvRes.ok) throw new Error("CSV 讀取失敗 (" + csvRes.status + ")");
+                const csvText = await csvRes.text();
+                if (!csvText || csvText.trim().startsWith('<')) throw new Error("CSV 回傳非預期格式");
 
-                const rows = csvData.contents.split(/\r?\n/).filter(r => r.trim());
+                const rows = csvText.split(/\r?\n/).filter(r => r.trim()).map(parseCsvLine);
                 const matchedRows = [];
 
                 for (let i = 1; i < rows.length; i++) {
-                    const cols = rows[i].split(',').map(c => c.replace(/^"|"$/g, '').trim());
+                    const cols = rows[i];
                     const joined = cols.join(' ');
                     if (joined.includes(empName)) {
                         let type = "請假申請";
@@ -496,7 +516,7 @@
                 renderMyLeaveRecords(matchedRows.reverse(), empName);
             } catch (err) {
                 console.error("Query my leave records error:", err);
-                container.innerHTML = `<div class="text-center text-rose-500 text-sm py-3">⚠️ 無法讀取個人請假紀錄，請稍後再試。</div>`;
+                container.innerHTML = `<div class="text-center text-rose-500 text-sm py-3">⚠️ 無法讀取個人請假紀錄：${escapeHtml(err.message)}</div>`;
             }
         }
 
@@ -537,7 +557,6 @@
             }).join('');
         }
 
-        // 頁籤切換安全檢查
         function switchTab(tab) {
             const loggedInName = localStorage.getItem('king_newton_emp_name');
             const isManager = ['ERIC', '李彥綸', '楊添仰'].includes(loggedInName);
@@ -562,7 +581,7 @@
         }
 
         function prepareSubmit() {
-            submitted = true;
+            window.submitted = true;
             const submitBtn = document.getElementById('submitBtn');
             submitBtn.innerText = "傳送中...";
             submitBtn.disabled = true;
@@ -608,7 +627,7 @@
             const submitBtn = document.getElementById('submitBtn');
             submitBtn.innerText = "🚀 提交請假申請（送交雙主管簽核）";
             submitBtn.disabled = false;
-            submitted = false;
+            window.submitted = false;
         }
 
         function loadPendingLeaves() {
@@ -643,7 +662,6 @@
                 });
         }
 
-        // 簽核動作加入身分核對與自我簽核防呆
         function approveLeave(leaveId, applicantName, leaveType, leaveDays) {
             const loggedInName = localStorage.getItem('king_newton_emp_name');
             const managerName = document.getElementById('managerName').value;
