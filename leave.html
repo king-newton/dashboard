@@ -35,7 +35,7 @@
             <h1 class="text-xl md:text-2xl font-bold text-slate-800 flex items-center justify-center gap-2">
                 <i class="fa-solid fa-file-signature text-emerald-600"></i> 線上請假與簽核系統
             </h1>
-            <p class="text-sm text-slate-500 mt-1">串聯 Google 試算表 · 個人歷年請假統計 · 雙主管電子印章簽核</p>
+            <p class="text-sm text-slate-500 mt-1">串聯 Google 試算表 · 近一年個人請假統計與查詢 · 雙主管電子印章簽核</p>
         </div>
 
         <!-- 功能頁籤切換 -->
@@ -86,7 +86,7 @@
                     </div>
                 </div>
 
-                <!-- 個人歷史請假統計資訊顯示區 (無紀錄時自動隱藏) -->
+                <!-- 個人近一年請假統計資訊顯示區 (無紀錄時自動隱藏) -->
                 <div>
                     <div id="leaveSummaryCard" class="w-full bg-emerald-50 text-emerald-900 p-3 rounded-xl border border-emerald-200 text-xs space-y-1 hidden">
                         <div class="flex justify-between items-center font-bold">
@@ -182,7 +182,7 @@
 
         <!-- 區塊三：個人請假申請紀錄查詢專區 -->
         <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-4 text-center">
-            <h3 class="text-lg font-bold text-slate-800">📋 個人請假申請紀錄查詢</h3>
+            <h3 class="text-lg font-bold text-slate-800">📋 個人請假申請紀錄查詢（近 1 年）</h3>
             <button type="button" onclick="fetchMyLeaveRecords()" class="w-full bg-cyan-600 hover:bg-cyan-700 text-white font-bold py-3 px-5 rounded-xl shadow-sm transition cursor-pointer">
                 🔍 查詢我的請假紀錄
             </button>
@@ -193,9 +193,9 @@
 
     <script>
         const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycby5eWga0igixQ-bkyFwx1f1-t455YhWClHs7NKOL4YUkyD-bZjdQE8YYwT5eafa3ELY-w/exec";
-        // 1. 舊請假資料表：《人員請假資訊》(工作表1, gid=0)
+        // 舊請假資料表：《人員請假資訊》(工作表1, gid=0) — 僅於 2027 年以前（2026 年）過渡期使用，2027 年起不再抓取
         const OLD_LEAVE_CSV_URL = "https://docs.google.com/spreadsheets/d/1rfoq9wkkoWflV4kAS0xtM642JOqaozvPpZ0P6evc8dM/export?format=csv&gid=0";
-        // 2. 新線上簽核請假表：《員工請假流程》(請假紀錄, gid=1188878319)
+        // 新線上簽核請假表：《員工請假流程》(請假紀錄, gid=1188878319) — 2027 年起主要請假紀錄來源
         const NEW_LEAVE_CSV_URL = "https://docs.google.com/spreadsheets/d/1fkG2UkgyN9YRvC-GiLqiuVphxXmQSsxVHHa_uVtbPGM/export?format=csv&gid=1188878319";
 
         const MANAGER_PHONES = {
@@ -276,6 +276,22 @@
             const hh = (m[4] || '00').padStart(2, '0');
             const min = (m[5] || '00').padStart(2, '0');
             return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+        }
+
+        // 只保留「最近 1 年（查詢當日起算往前推 365 天）」內的請假紀錄
+        function isWithinLastOneYear(dateStr) {
+            const s = String(dateStr || '').trim().replace(/\//g, '-');
+            const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+            if (!m) return true;
+
+            const recordDate = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+            if (isNaN(recordDate.getTime())) return true;
+
+            const oneYearAgo = new Date();
+            oneYearAgo.setHours(0, 0, 0, 0);
+            oneYearAgo.setDate(oneYearAgo.getDate() - 365);
+
+            return recordDate >= oneYearAgo;
         }
 
         // 取得下一個工作日 (自動跳過週六與週日)
@@ -447,14 +463,14 @@
             return fin || "審核中";
         }
 
-        // 同時讀取兩份試算表並整合該員工今年以來的請假紀錄
+        // 抓取該員工「最近 1 年」的請假紀錄（2027 年起只抓《員工請假流程》，2027 以前可合併舊表）
         async function loadCombinedEmployeeLeaves(empName) {
             const records = [];
             const nonLeaveTypes = new Set(['出差', '活動', '派駐']);
+            const isAfter2026 = new Date().getFullYear() >= 2027;
             let newSheetLoaded = false;
 
-            // 【來源一】新系統試算表《員工請假流程》-> 請假紀錄分頁 (gid=1188878319)
-            // 欄位：A單號, B申請人姓名, C假別, D開始時間, E結束時間, F請假天數/時數, G請假事由, H一階簽核, I二階簽核, J最終狀態, K一階印章, L二階印章
+            // 【主要來源】新線上簽核請假表《員工請假流程》-> 請假紀錄分頁 (gid=1188878319)
             try {
                 const resNew = await fetch(`${NEW_LEAVE_CSV_URL}&_t=${Date.now()}`);
                 if (resNew.ok) {
@@ -476,11 +492,14 @@
                             const finalStatus = (cols[9] || '').trim();
 
                             if (rowName === empName && rowType && !nonLeaveTypes.has(rowType)) {
+                                const sortKey = normalizeSortDate(startTime);
+                                if (!isWithinLastOneYear(sortKey)) continue;
+
                                 records.push({
                                     source: 'new',
                                     id: leaveId,
                                     dateRange: (startTime && endTime) ? `${startTime} ~ ${endTime}` : startTime,
-                                    sortDate: normalizeSortDate(startTime),
+                                    sortDate: sortKey,
                                     type: rowType,
                                     daysText: daysRaw ? `${daysRaw} 天` : '',
                                     daysNum: parseDurationToDays(daysRaw),
@@ -492,7 +511,7 @@
                     }
                 }
             } catch (err) {
-                console.warn("讀取新試算表 CSV 失敗，嘗試 GAS 備援:", err);
+                console.warn("讀取《員工請假流程》CSV 失敗，嘗試 GAS 備援:", err);
             }
 
             // 若新試算表 CSV 尚未設為公開而讀取失敗，改走 GAS API 備援
@@ -510,11 +529,14 @@
                             if (rowName === empName) {
                                 const startStr = row.startDate || row.startTime || row.time || '';
                                 const endStr = row.endDate || row.endTime || '';
+                                const sortKey = normalizeSortDate(startStr);
+                                if (!isWithinLastOneYear(sortKey)) return;
+
                                 records.push({
                                     source: 'new',
                                     id: row.id || '',
                                     dateRange: (startStr && endStr) ? `${startStr} ~ ${endStr}` : startStr,
-                                    sortDate: normalizeSortDate(startStr),
+                                    sortDate: sortKey,
                                     type: row.type || '請假',
                                     daysText: row.days ? `${row.days} 天` : '',
                                     daysNum: parseDurationToDays(row.days),
@@ -529,45 +551,49 @@
                 }
             }
 
-            // 【來源二】舊請假試算表《人員請假資訊》-> 工作表1 (gid=0)
-            // 欄位：A姓名, B事別, C開始日期, D結束日期, E時數/天數, F說明/原因
-            try {
-                const resOld = await fetch(`${OLD_LEAVE_CSV_URL}&_t=${Date.now()}`);
-                if (resOld.ok) {
-                    const textOld = await resOld.text();
-                    if (textOld && !textOld.trim().startsWith('<')) {
-                        const rows = parseCsvRows(textOld);
-                        for (let i = 1; i < rows.length; i++) {
-                            const cols = rows[i];
-                            const rowName = (cols[0] || '').trim();
-                            const rowType = (cols[1] || '').trim();
-                            const startDate = (cols[2] || '').trim();
-                            const endDate = (cols[3] || '').trim();
-                            const duration = (cols[4] || '').trim();
-                            const reason = (cols[5] || '').trim();
+            // 【過渡來源】2027 年起不再抓取舊試算表《人員請假資訊》；2027 以前（2026 年）仍可合併舊表近 1 年紀錄
+            if (!isAfter2026) {
+                try {
+                    const resOld = await fetch(`${OLD_LEAVE_CSV_URL}&_t=${Date.now()}`);
+                    if (resOld.ok) {
+                        const textOld = await resOld.text();
+                        if (textOld && !textOld.trim().startsWith('<')) {
+                            const rows = parseCsvRows(textOld);
+                            for (let i = 1; i < rows.length; i++) {
+                                const cols = rows[i];
+                                const rowName = (cols[0] || '').trim();
+                                const rowType = (cols[1] || '').trim();
+                                const startDate = (cols[2] || '').trim();
+                                const endDate = (cols[3] || '').trim();
+                                const duration = (cols[4] || '').trim();
+                                const reason = (cols[5] || '').trim();
 
-                            if (rowName === empName && rowType && !nonLeaveTypes.has(rowType)) {
-                                const dateText = (startDate && endDate && startDate !== endDate)
-                                    ? `${startDate} ~ ${endDate}`
-                                    : (startDate || '未記錄日期');
+                                if (rowName === empName && rowType && !nonLeaveTypes.has(rowType)) {
+                                    const sortKey = normalizeSortDate(startDate);
+                                    if (!isWithinLastOneYear(sortKey)) continue;
 
-                                records.push({
-                                    source: 'old',
-                                    id: '',
-                                    dateRange: dateText,
-                                    sortDate: normalizeSortDate(startDate),
-                                    type: rowType,
-                                    daysText: duration,
-                                    daysNum: parseDurationToDays(duration),
-                                    reason: reason || '（無說明）',
-                                    status: '已核准（歷史紀錄）'
-                                });
+                                    const dateText = (startDate && endDate && startDate !== endDate)
+                                        ? `${startDate} ~ ${endDate}`
+                                        : (startDate || '未記錄日期');
+
+                                    records.push({
+                                        source: 'old',
+                                        id: '',
+                                        dateRange: dateText,
+                                        sortDate: sortKey,
+                                        type: rowType,
+                                        daysText: duration,
+                                        daysNum: parseDurationToDays(duration),
+                                        reason: reason || '（無說明）',
+                                        status: '已核准（歷史紀錄）'
+                                    });
+                                }
                             }
                         }
                     }
+                } catch (err) {
+                    console.warn("讀取舊試算表 CSV 失敗:", err);
                 }
-            } catch (err) {
-                console.warn("讀取舊試算表 CSV 失敗:", err);
             }
 
             // 依日期由新到舊排序
@@ -575,13 +601,14 @@
             return records;
         }
 
-        // 統計個人今年以來（合併新舊兩表）的請假統計
+        // 統計個人近 1 年的請假統計
         async function fetchPersonalLeaveStats(name) {
             const summaryDiv = document.getElementById('leaveSummaryCard');
+            const isAfter2026 = new Date().getFullYear() >= 2027;
+            const scopeLabel = isAfter2026 ? '員工請假流程' : '含新舊試算表';
 
             try {
                 const allRecords = await loadCombinedEmployeeLeaves(name);
-                // 只統計「已核准」與「審核中」的有效請假（排除已駁回）
                 const validRecords = allRecords.filter(r => r.status !== '已駁回');
 
                 if (validRecords.length > 0) {
@@ -589,7 +616,6 @@
                     let totalDays = 0;
 
                     validRecords.forEach(r => {
-                        // 將「特休」與「特休假」合併統計
                         const normalizedType = r.type === '特休' ? '特休假' : r.type;
                         if (!stats[normalizedType]) stats[normalizedType] = { count: 0, days: 0 };
                         stats[normalizedType].count += 1;
@@ -603,7 +629,7 @@
 
                     summaryDiv.innerHTML = `
                         <div class="flex justify-between items-center font-bold text-emerald-800">
-                            <span>👤 ${escapeHtml(name)} 今年度請假累計（含新舊試算表）</span>
+                            <span>👤 ${escapeHtml(name)} 近 1 年請假累計（${scopeLabel}）</span>
                             <span class="text-xs bg-emerald-600 text-white px-2 py-0.5 rounded-full">共 ${validRecords.length} 筆 / ${totalDays} 天</span>
                         </div>
                         <div class="pt-1 flex flex-wrap gap-1.5">
@@ -622,7 +648,7 @@
             }
         }
 
-        // 查詢登入者個人的請假申請紀錄（合併兩份試算表）
+        // 查詢登入者個人的請假申請紀錄（近 1 年）
         async function fetchMyLeaveRecords() {
             const empName = (document.getElementById('empName').value || localStorage.getItem('king_newton_emp_name') || '').trim();
             const container = document.getElementById('myLeaveRecordsArea');
@@ -633,7 +659,7 @@
                 return;
             }
 
-            container.innerHTML = `<div class="text-center text-slate-400 text-sm py-4">⏳ 正在整合查詢「${escapeHtml(empName)}」今年以來的請假紀錄...</div>`;
+            container.innerHTML = `<div class="text-center text-slate-400 text-sm py-4">⏳ 正在查詢「${escapeHtml(empName)}」近 1 年的請假紀錄...</div>`;
 
             try {
                 const records = await loadCombinedEmployeeLeaves(empName);
@@ -647,13 +673,13 @@
             const container = document.getElementById('myLeaveRecordsArea');
 
             if (!records.length) {
-                container.innerHTML = `<div class="text-center text-slate-500 text-sm py-3">查無「${escapeHtml(empName)}」的請假申請紀錄。</div>`;
+                container.innerHTML = `<div class="text-center text-slate-500 text-sm py-3">查無「${escapeHtml(empName)}」近 1 年內的請假申請紀錄。</div>`;
                 return;
             }
 
             const headerHtml = `
                 <div class="flex justify-between items-center text-xs text-slate-500 px-1 pb-1">
-                    <span>共查到 <strong>${records.length}</strong> 筆今年度請假紀錄（依日期由新到舊排序）</span>
+                    <span>近 1 年共查到 <strong>${records.length}</strong> 筆請假紀錄（依日期由新到舊排序）</span>
                 </div>
             `;
 
