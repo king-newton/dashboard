@@ -180,6 +180,15 @@
             </div>
         </div>
 
+        <!-- 區塊三：個人請假申請紀錄查詢專區 -->
+        <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-4 text-center">
+            <h3 class="text-lg font-bold text-slate-800">📋 個人請假申請紀錄查詢</h3>
+            <button type="button" onclick="fetchMyLeaveRecords()" class="w-full bg-cyan-600 hover:bg-cyan-700 text-white font-bold py-3 px-5 rounded-xl shadow-sm transition cursor-pointer">
+                🔍 查詢我的請假紀錄
+            </button>
+            <div id="myLeaveRecordsArea" class="mt-4 text-left space-y-2.5"></div>
+        </div>
+
     </div>
 
     <script>
@@ -193,6 +202,16 @@
         };
 
         let submitted = false;
+        let hasQueriedLeaveRecords = false;
+
+        function escapeHtml(str) {
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
 
         // 取得下一個工作日 (自動跳過週六與週日)
         function getNextWorkday(date = new Date()) {
@@ -256,7 +275,6 @@
             selectEl.innerHTML = '';
 
             if (loggedInName === 'ERIC') {
-                // 管理者 ERIC 可依選擇的層級帶入對應主管
                 if (step === '1') {
                     selectEl.add(new Option("ERIC (一階主管)", "ERIC"));
                 } else {
@@ -327,12 +345,12 @@
                 let next = new Date(current.getTime() + 30 * 60 * 1000);
                 if (next > end) next = end;
 
-                const dayOfWeek = current.getDay(); // 0 = 週日, 6 = 週六
+                const dayOfWeek = current.getDay();
                 const hours = current.getHours() + current.getMinutes() / 60;
 
                 const isWeekday = (dayOfWeek !== 0 && dayOfWeek !== 6);
-                const isWorkingHours = (hours >= 8.5 && hours < 18.0); // 上班區間 08:30 ~ 18:00
-                const isLunchBreak = (hours >= 12.0 && hours < 13.5);  // 午休 12:00 ~ 13:30
+                const isWorkingHours = (hours >= 8.5 && hours < 18.0);
+                const isLunchBreak = (hours >= 12.0 && hours < 13.5);
 
                 if (isWeekday && isWorkingHours && !isLunchBreak) {
                     totalWorkHours += (next - current) / (1000 * 60 * 60);
@@ -341,7 +359,6 @@
                 current = next;
             }
 
-            // 一天 8 工作小時為基準
             let calculatedDays = totalWorkHours / 8;
 
             if (calculatedDays >= 1) {
@@ -412,6 +429,114 @@
             }
         }
 
+        // 查詢登入者個人的請假申請紀錄
+        async function fetchMyLeaveRecords() {
+            const empName = (document.getElementById('empName').value || localStorage.getItem('king_newton_emp_name') || '').trim();
+            const container = document.getElementById('myLeaveRecordsArea');
+            hasQueriedLeaveRecords = true;
+
+            if (!empName) {
+                container.innerHTML = `<div class="text-center text-slate-500 text-sm py-3">⚠️ 找不到登入者姓名，請重新登入。</div>`;
+                return;
+            }
+
+            container.innerHTML = `<div class="text-center text-slate-400 text-sm py-4">⏳ 正在查詢「${escapeHtml(empName)}」的請假申請紀錄...</div>`;
+
+            try {
+                const gasUrl = `${GAS_WEB_APP_URL}?action=getMyLeaves&name=${encodeURIComponent(empName)}&_t=${Date.now()}`;
+                const response = await fetch(gasUrl);
+                if (response.ok) {
+                    const resJson = await response.json();
+                    const list = Array.isArray(resJson)
+                        ? resJson
+                        : (Array.isArray(resJson.data) ? resJson.data : (Array.isArray(resJson.records) ? resJson.records : []));
+
+                    const mine = list
+                        .filter(row => String(row.name || row.empName || '').trim() === empName)
+                        .reverse();
+
+                    if (mine.length > 0 || (resJson && resJson.status === 'success')) {
+                        renderMyLeaveRecords(mine, empName);
+                        return;
+                    }
+                }
+            } catch (err) {
+                console.warn("GAS 個人請假查詢改走 CSV 備援:", err);
+            }
+
+            // 備援：從公開 CSV 擷取包含該員工姓名的列
+            try {
+                const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(LEAVE_CSV_URL)}`;
+                const csvRes = await fetch(proxyUrl);
+                const csvData = await csvRes.json();
+                if (!csvData.contents) throw new Error("無 CSV 資料");
+
+                const rows = csvData.contents.split(/\r?\n/).filter(r => r.trim());
+                const matchedRows = [];
+
+                for (let i = 1; i < rows.length; i++) {
+                    const cols = rows[i].split(',').map(c => c.replace(/^"|"$/g, '').trim());
+                    const joined = cols.join(' ');
+                    if (joined.includes(empName)) {
+                        let type = "請假申請";
+                        if (joined.includes("特休")) type = "特休假";
+                        else if (joined.includes("事假")) type = "事假";
+                        else if (joined.includes("病假")) type = "病假";
+                        else if (joined.includes("公假") || joined.includes("公出")) type = "公假/公出";
+
+                        matchedRows.push({
+                            time: cols[0] || '未記錄時間',
+                            type: type,
+                            detail: cols.slice(1).join(' | ') || '已送出請假單',
+                            status: joined.includes("已核准") ? "已核准" : (joined.includes("已駁回") ? "已駁回" : "審核中")
+                        });
+                    }
+                }
+
+                renderMyLeaveRecords(matchedRows.reverse(), empName);
+            } catch (err) {
+                console.error("Query my leave records error:", err);
+                container.innerHTML = `<div class="text-center text-rose-500 text-sm py-3">⚠️ 無法讀取個人請假紀錄，請稍後再試。</div>`;
+            }
+        }
+
+        function renderMyLeaveRecords(records, empName) {
+            const container = document.getElementById('myLeaveRecordsArea');
+
+            if (!records.length) {
+                container.innerHTML = `<div class="text-center text-slate-500 text-sm py-3">查無「${escapeHtml(empName)}」的請假申請紀錄。</div>`;
+                return;
+            }
+
+            const recent = records.slice(0, 10);
+            container.innerHTML = recent.map(item => {
+                const idText = item.id ? `單號：${escapeHtml(item.id)} · ` : '';
+                const timeText = escapeHtml(item.time || item.startTime || '');
+                const typeText = escapeHtml(item.type || '請假');
+                const daysText = item.days ? `${escapeHtml(item.days)} 天 · ` : '';
+                const reasonText = escapeHtml(item.reason || item.detail || '');
+                const statusRaw = String(item.status || item.step2Status || item.step1Status || '審核中');
+                const statusText = escapeHtml(statusRaw);
+
+                let badgeStyle = 'bg-amber-100 text-amber-800';
+                if (statusRaw.includes('核准')) badgeStyle = 'bg-emerald-100 text-emerald-800';
+                else if (statusRaw.includes('駁回')) badgeStyle = 'bg-rose-100 text-rose-800';
+
+                return `
+                    <div class="border border-slate-200 bg-slate-50 rounded-xl p-3.5 text-xs space-y-1.5">
+                        <div class="flex justify-between items-center font-bold text-slate-800">
+                            <span>${idText}${timeText}</span>
+                            <span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${typeText}</span>
+                        </div>
+                        <div class="text-slate-600">${daysText}${reasonText}</div>
+                        <div class="flex justify-end">
+                            <span class="px-2 py-0.5 rounded font-semibold ${badgeStyle}">狀態：${statusText}</span>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
         // 頁籤切換安全檢查
         function switchTab(tab) {
             const loggedInName = localStorage.getItem('king_newton_emp_name');
@@ -474,6 +599,12 @@
 
             fetchPersonalLeaveStats(loggedInName);
 
+            if (hasQueriedLeaveRecords) {
+                setTimeout(() => {
+                    fetchMyLeaveRecords();
+                }, 1500);
+            }
+
             const submitBtn = document.getElementById('submitBtn');
             submitBtn.innerText = "🚀 提交請假申請（送交雙主管簽核）";
             submitBtn.disabled = false;
@@ -518,13 +649,11 @@
             const managerName = document.getElementById('managerName').value;
             const step = parseInt(document.getElementById('managerStep').value);
 
-            // 1. 身分冒用防護：非 ERIC 者不可代簽其他主管身分
             if (loggedInName !== 'ERIC' && loggedInName !== managerName) {
                 alert(`權限錯誤：您的登入身分是【${loggedInName}】，不可使用【${managerName}】進行簽核！`);
                 return;
             }
 
-            // 2. 自我簽核防呆：申請人不能簽核自己的假單（管理者 ERIC 例外）
             if (applicantName === loggedInName && loggedInName !== 'ERIC') {
                 alert("防呆機制觸發：申請人不能自行簽核自己的請假單！");
                 return;
