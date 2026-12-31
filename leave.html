@@ -288,28 +288,57 @@
             return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
         }
 
+        // 將各種日期格式（包含 GAS 回傳的 "Mon Jan 04 2027 ..." 或 "2027-01-04T08:30"）轉成 "2027-1-4(週一)"
+        function formatChineseDate(val, includeTime = false) {
+            const raw = String(val || '').trim();
+            if (!raw) return '';
+            const weekDays = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
+            let dateObj = null;
+            let timePart = '';
+
+            // 1. 先處理 YYYY-MM-DD / YYYY/MM/DD (可含時間)
+            const isoMatch = raw.replace(/\//g, '-').match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s]+(\d{1,2}:\d{2}))?/);
+            if (isoMatch) {
+                dateObj = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+                if (isoMatch[4]) timePart = isoMatch[4];
+            } else {
+                // 2. 處理 JS/GAS 英文日期字串 (例如 "Mon Jan 04 2027 08:30:00 GMT+0800")
+                const parsed = new Date(raw);
+                if (!isNaN(parsed.getTime())) {
+                    dateObj = parsed;
+                    const hh = String(parsed.getHours()).padStart(2, '0');
+                    const mm = String(parsed.getMinutes()).padStart(2, '0');
+                    if (hh !== '00' || mm !== '00') timePart = `${hh}:${mm}`;
+                }
+            }
+
+            if (!dateObj || isNaN(dateObj.getTime())) return raw;
+
+            const y = dateObj.getFullYear();
+            const m = dateObj.getMonth() + 1;
+            const d = dateObj.getDate();
+            const w = weekDays[dateObj.getDay()];
+            let formatted = `${y}-${m}-${d}(${w})`;
+
+            if (includeTime && timePart && timePart !== '08:30' && timePart !== '18:00') {
+                formatted += ` ${timePart}`;
+            }
+            return formatted;
+        }
+
         // 完整起訖時間（供通知與確認視窗使用）
         function formatFullDateRange(startRaw, endRaw) {
-            const s = String(startRaw || '').replace('T', ' ').trim();
-            const e = String(endRaw || '').replace('T', ' ').trim();
+            const s = formatChineseDate(startRaw, true);
+            const e = formatChineseDate(endRaw, true);
+            if (s && e && s === e) return s;
             if (s && e) return `${s} ~ ${e}`;
             return s || e || '-';
         }
 
-        // 精簡起訖日期（供簽核表格顯示，避免撐爆版面）
+        // 精簡起訖日期（供簽核表格顯示：2027-1-4(週一)）
         function formatCompactDateRange(startRaw, endRaw) {
-            const toShort = (val) => {
-                const s = String(val || '').replace('T', ' ').trim();
-                if (!s) return '';
-                const m = s.match(/^(\d{4})-(\d{2}-\d{2})(?:\s+(\d{2}:\d{2}))?/);
-                if (!m) return s.slice(0, 16);
-                const md = m[2];
-                const hm = m[3] || '';
-                if (hm === '08:30' || hm === '18:00' || !hm) return md;
-                return `${md} ${hm}`;
-            };
-            const s = toShort(startRaw);
-            const e = toShort(endRaw);
+            const s = formatChineseDate(startRaw, true);
+            const e = formatChineseDate(endRaw, true);
             if (s && e && s === e) return s;
             if (s && e) return `${s} ~ ${e}`;
             return s || e || '-';
