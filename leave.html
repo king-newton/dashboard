@@ -74,9 +74,9 @@
                         <select name="type" id="leaveType" required class="w-full bg-slate-50 p-3 rounded-xl border border-slate-200 text-sm outline-none focus:border-emerald-600">
                             <option value="特休">特休</option>
                             <option value="事假">事假</option>
-                            <option value="事假">婚假</option>
+                            <option value="婚假">婚假</option>
                             <option value="病假">病假</option>
-                            <option value="病假">喪假</option>
+                            <option value="喪假">喪假</option>
                             <option value="公假">公假</option>
                             <option value="其他">其他</option>
                         </select>
@@ -168,6 +168,7 @@
                             <th class="p-3">單號</th>
                             <th class="p-3">姓名</th>
                             <th class="p-3">假別</th>
+                            <th class="p-3">請假日期</th>
                             <th class="p-3">天數</th>
                             <th class="p-3">請假事由</th>
                             <th class="p-3">簽核進度</th>
@@ -176,7 +177,7 @@
                     </thead>
                     <tbody id="pendingTableBody">
                         <tr>
-                            <td colspan="7" class="p-6 text-center text-slate-400">點擊「重整清單」載入最新待審假單...</td>
+                            <td colspan="8" class="p-6 text-center text-slate-400">點擊「重整清單」載入最新待審假單...</td>
                         </tr>
                     </tbody>
                 </table>
@@ -208,6 +209,7 @@
         };
 
         window.submitted = false;
+        window.lastSubmitMeta = null;
         let hasQueriedLeaveRecords = false;
 
         function escapeHtml(str) {
@@ -217,6 +219,13 @@
                 .replace(/>/g, '&gt;')
                 .replace(/"/g, '&quot;')
                 .replace(/'/g, '&#39;');
+        }
+
+        function escapeJsArg(str) {
+            return String(str || '')
+                .replace(/\\/g, '\\\\')
+                .replace(/'/g, "\\'")
+                .replace(/\r?\n/g, ' ');
         }
 
         // 解析 CSV 列（支援雙引號內含逗號與換行）
@@ -279,6 +288,14 @@
             const hh = (m[4] || '00').padStart(2, '0');
             const min = (m[5] || '00').padStart(2, '0');
             return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+        }
+
+        // 格式化簽核清單顯示的請假日期區間
+        function formatDateRange(startRaw, endRaw) {
+            const s = String(startRaw || '').replace('T', ' ').trim();
+            const e = String(endRaw || '').replace('T', ' ').trim();
+            if (s && e) return `${s} ~ ${e}`;
+            return s || e || '-';
         }
 
         // 只保留「最近 1 年（查詢當日起算往前推 365 天）」內的請假紀錄
@@ -741,6 +758,17 @@
         }
 
         function prepareSubmit() {
+            updateDateTime();
+            window.lastSubmitMeta = {
+                empName: document.getElementById('empName').value,
+                leaveType: document.getElementById('leaveType').value,
+                days: document.getElementById('leaveDays').value,
+                reason: document.getElementById('leaveReason').value,
+                dateRange: formatDateRange(
+                    document.getElementById('fullStartTime').value,
+                    document.getElementById('fullEndTime').value
+                )
+            };
             window.submitted = true;
             const submitBtn = document.getElementById('submitBtn');
             submitBtn.innerText = "傳送中...";
@@ -748,14 +776,22 @@
         }
 
         function handleFormSuccess() {
-            const empName = document.getElementById('empName').value;
-            const leaveType = document.getElementById('leaveType').value;
-            const days = document.getElementById('leaveDays').value;
-            const reason = document.getElementById('leaveReason').value;
+            const meta = window.lastSubmitMeta || {
+                empName: document.getElementById('empName').value,
+                leaveType: document.getElementById('leaveType').value,
+                days: document.getElementById('leaveDays').value,
+                reason: document.getElementById('leaveReason').value,
+                dateRange: formatDateRange(
+                    document.getElementById('fullStartTime').value,
+                    document.getElementById('fullEndTime').value
+                )
+            };
 
             alert(`🎉 假單已成功送出！`);
 
-            const waText = encodeURIComponent(`【請假審核通知】\n同仁：${empName}\n假別：${leaveType}\n天數：${days} 天\n事由：${reason}\n請至金牛頓系統進行一階簽核。`);
+            const waText = encodeURIComponent(
+                `【請假審核通知】\n同仁：${meta.empName}\n假別：${meta.leaveType}\n時間：${meta.dateRange}\n天數：${meta.days} 天\n事由：${meta.reason}\n請至金牛頓系統進行一階簽核。`
+            );
             const ericPhone = MANAGER_PHONES["ERIC"] || "";
             
             if (confirm("是否立即開啟 WhatsApp 發送訊息通知一階主管 ERIC？")) {
@@ -788,41 +824,52 @@
             submitBtn.innerText = "🚀 提交請假申請（送交雙主管簽核）";
             submitBtn.disabled = false;
             window.submitted = false;
+            window.lastSubmitMeta = null;
         }
 
         function loadPendingLeaves() {
             const tbody = document.getElementById('pendingTableBody');
-            tbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-slate-400">正在查詢待審核假單...</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="8" class="p-6 text-center text-slate-400">正在查詢待審核假單...</td></tr>`;
 
             fetch(`${GAS_WEB_APP_URL}?action=getPendingLeaves`)
                 .then(res => res.json())
                 .then(res => {
                     if (res.status === 'success' && res.data.length > 0) {
-                        tbody.innerHTML = res.data.map(item => `
-                            <tr class="border-b hover:bg-slate-50">
-                                <td class="p-3 font-mono text-slate-500">${item.id}</td>
-                                <td class="p-3 font-bold">${item.name}</td>
-                                <td class="p-3">${item.type}</td>
-                                <td class="p-3 text-emerald-700 font-bold">${item.days} 天</td>
-                                <td class="p-3 text-slate-600">${item.reason}</td>
-                                <td class="p-3">
-                                    <span class="px-2 py-1 rounded bg-slate-100 text-slate-600">一階: ${item.step1Status}</span>
-                                    <span class="px-2 py-1 rounded bg-slate-100 text-slate-600 ml-1">二階: ${item.step2Status}</span>
-                                </td>
-                                <td class="p-3 text-center">
-                                    <button onclick="approveLeave('${item.id}', '${item.name}', '${item.type}', '${item.days}')" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3 py-1.5 rounded-lg shadow text-xs">
-                                        ✍️ 同意並蓋章
-                                    </button>
-                                </td>
-                            </tr>
-                        `).join('');
+                        tbody.innerHTML = res.data.map(item => {
+                            const dateRange = formatDateRange(
+                                item.startTime || item.startDate || item.start || '',
+                                item.endTime || item.endDate || item.end || ''
+                            );
+                            return `
+                                <tr class="border-b hover:bg-slate-50">
+                                    <td class="p-3 font-mono text-slate-500">${escapeHtml(item.id)}</td>
+                                    <td class="p-3 font-bold">${escapeHtml(item.name)}</td>
+                                    <td class="p-3">${escapeHtml(item.type)}</td>
+                                    <td class="p-3 text-slate-700 whitespace-nowrap">${escapeHtml(dateRange)}</td>
+                                    <td class="p-3 text-emerald-700 font-bold">${escapeHtml(item.days)} 天</td>
+                                    <td class="p-3 text-slate-600">${escapeHtml(item.reason)}</td>
+                                    <td class="p-3">
+                                        <span class="px-2 py-1 rounded bg-slate-100 text-slate-600">一階: ${escapeHtml(item.step1Status)}</span>
+                                        <span class="px-2 py-1 rounded bg-slate-100 text-slate-600 ml-1">二階: ${escapeHtml(item.step2Status)}</span>
+                                    </td>
+                                    <td class="p-3 text-center">
+                                        <button onclick="approveLeave('${escapeJsArg(item.id)}', '${escapeJsArg(item.name)}', '${escapeJsArg(item.type)}', '${escapeJsArg(item.days)}', '${escapeJsArg(dateRange)}')" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3 py-1.5 rounded-lg shadow text-xs">
+                                            ✍️ 同意並蓋章
+                                        </button>
+                                    </td>
+                                </tr>
+                            `;
+                        }).join('');
                     } else {
-                        tbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-slate-400">目前沒有需要簽核的假單 🎉</td></tr>`;
+                        tbody.innerHTML = `<tr><td colspan="8" class="p-6 text-center text-slate-400">目前沒有需要簽核的假單 🎉</td></tr>`;
                     }
+                })
+                .catch(err => {
+                    tbody.innerHTML = `<tr><td colspan="8" class="p-6 text-center text-rose-500">讀取待審清單失敗：${escapeHtml(err.message)}</td></tr>`;
                 });
         }
 
-        function approveLeave(leaveId, applicantName, leaveType, leaveDays) {
+        function approveLeave(leaveId, applicantName, leaveType, leaveDays, leaveDateRange) {
             const loggedInName = localStorage.getItem('king_newton_emp_name');
             const managerName = document.getElementById('managerName').value;
             const step = parseInt(document.getElementById('managerStep').value);
@@ -842,7 +889,7 @@
                 return;
             }
 
-            if (!confirm(`確定要以【第 ${step} 層主管：${managerName}】身份核准單號 ${leaveId} 嗎？`)) return;
+            if (!confirm(`確定要以【第 ${step} 層主管：${managerName}】身份核准單號 ${leaveId}（${leaveDateRange || '未提供日期'}）嗎？`)) return;
 
             const payload = {
                 action: 'approveLeave',
@@ -867,7 +914,9 @@
                     else if (targetManager === "2") nextManagerName = "楊添仰";
 
                     if (nextManagerName) {
-                        const waText = encodeURIComponent(`【請假二階簽核通知】\n一階主管 ${managerName} 已核准。\n申請同仁：${applicantName}\n假別：${leaveType} (${leaveDays}天)\n單號：${leaveId}\n請 ${nextManagerName} 主管至系統進行二階最終核准。`);
+                        const waText = encodeURIComponent(
+                            `【請假二階簽核通知】\n一階主管 ${managerName} 已核准。\n申請同仁：${applicantName}\n假別：${leaveType} (${leaveDays}天)\n時間：${leaveDateRange || '-'}\n單號：${leaveId}\n請 ${nextManagerName} 主管至系統進行二階最終核准。`
+                        );
                         const nextPhone = MANAGER_PHONES[nextManagerName] || "";
                         const waUrl = nextPhone ? `https://wa.me/${nextPhone}?text=${waText}` : `https://api.whatsapp.com/send?text=${waText}`;
                         window.open(waUrl, '_blank');
