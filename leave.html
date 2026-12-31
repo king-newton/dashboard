@@ -165,19 +165,17 @@
                 <table class="w-full text-left text-xs border-collapse">
                     <thead>
                         <tr class="bg-slate-100 text-slate-600 border-b">
-                            <th class="p-3">單號</th>
-                            <th class="p-3">姓名</th>
-                            <th class="p-3">假別</th>
-                            <th class="p-3">請假日期</th>
-                            <th class="p-3">天數</th>
-                            <th class="p-3">請假事由</th>
-                            <th class="p-3">簽核進度</th>
-                            <th class="p-3 text-center">操作</th>
+                            <th class="p-2.5">單號</th>
+                            <th class="p-2.5">姓名</th>
+                            <th class="p-2.5">假別</th>
+                            <th class="p-2.5">天數</th>
+                            <th class="p-2.5">簽核進度</th>
+                            <th class="p-2.5 text-center">操作</th>
                         </tr>
                     </thead>
                     <tbody id="pendingTableBody">
                         <tr>
-                            <td colspan="8" class="p-6 text-center text-slate-400">點擊「重整清單」載入最新待審假單...</td>
+                            <td colspan="6" class="p-6 text-center text-slate-400">點擊「重整清單」載入最新待審假單...</td>
                         </tr>
                     </tbody>
                 </table>
@@ -290,10 +288,29 @@
             return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
         }
 
-        // 格式化簽核清單顯示的請假日期區間
-        function formatDateRange(startRaw, endRaw) {
+        // 完整起訖時間（供通知與確認視窗使用）
+        function formatFullDateRange(startRaw, endRaw) {
             const s = String(startRaw || '').replace('T', ' ').trim();
             const e = String(endRaw || '').replace('T', ' ').trim();
+            if (s && e) return `${s} ~ ${e}`;
+            return s || e || '-';
+        }
+
+        // 精簡起訖日期（供簽核表格顯示，避免撐爆版面）
+        function formatCompactDateRange(startRaw, endRaw) {
+            const toShort = (val) => {
+                const s = String(val || '').replace('T', ' ').trim();
+                if (!s) return '';
+                const m = s.match(/^(\d{4})-(\d{2}-\d{2})(?:\s+(\d{2}:\d{2}))?/);
+                if (!m) return s.slice(0, 16);
+                const md = m[2];
+                const hm = m[3] || '';
+                if (hm === '08:30' || hm === '18:00' || !hm) return md;
+                return `${md} ${hm}`;
+            };
+            const s = toShort(startRaw);
+            const e = toShort(endRaw);
+            if (s && e && s === e) return s;
             if (s && e) return `${s} ~ ${e}`;
             return s || e || '-';
         }
@@ -764,7 +781,7 @@
                 leaveType: document.getElementById('leaveType').value,
                 days: document.getElementById('leaveDays').value,
                 reason: document.getElementById('leaveReason').value,
-                dateRange: formatDateRange(
+                dateRange: formatFullDateRange(
                     document.getElementById('fullStartTime').value,
                     document.getElementById('fullEndTime').value
                 )
@@ -781,7 +798,7 @@
                 leaveType: document.getElementById('leaveType').value,
                 days: document.getElementById('leaveDays').value,
                 reason: document.getElementById('leaveReason').value,
-                dateRange: formatDateRange(
+                dateRange: formatFullDateRange(
                     document.getElementById('fullStartTime').value,
                     document.getElementById('fullEndTime').value
                 )
@@ -829,43 +846,51 @@
 
         function loadPendingLeaves() {
             const tbody = document.getElementById('pendingTableBody');
-            tbody.innerHTML = `<tr><td colspan="8" class="p-6 text-center text-slate-400">正在查詢待審核假單...</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center text-slate-400">正在查詢待審核假單...</td></tr>`;
 
             fetch(`${GAS_WEB_APP_URL}?action=getPendingLeaves`)
                 .then(res => res.json())
                 .then(res => {
                     if (res.status === 'success' && res.data.length > 0) {
                         tbody.innerHTML = res.data.map(item => {
-                            const dateRange = formatDateRange(
-                                item.startTime || item.startDate || item.start || '',
-                                item.endTime || item.endDate || item.end || ''
-                            );
+                            const startRaw = item.startTime || item.startDate || item.start || '';
+                            const endRaw = item.endTime || item.endDate || item.end || '';
+                            const fullRange = formatFullDateRange(startRaw, endRaw);
+                            const compactRange = formatCompactDateRange(startRaw, endRaw);
                             return `
-                                <tr class="border-b hover:bg-slate-50">
-                                    <td class="p-3 font-mono text-slate-500">${escapeHtml(item.id)}</td>
-                                    <td class="p-3 font-bold">${escapeHtml(item.name)}</td>
-                                    <td class="p-3">${escapeHtml(item.type)}</td>
-                                    <td class="p-3 text-slate-700 whitespace-nowrap">${escapeHtml(dateRange)}</td>
-                                    <td class="p-3 text-emerald-700 font-bold">${escapeHtml(item.days)} 天</td>
-                                    <td class="p-3 text-slate-600">${escapeHtml(item.reason)}</td>
-                                    <td class="p-3">
-                                        <span class="px-2 py-1 rounded bg-slate-100 text-slate-600">一階: ${escapeHtml(item.step1Status)}</span>
-                                        <span class="px-2 py-1 rounded bg-slate-100 text-slate-600 ml-1">二階: ${escapeHtml(item.step2Status)}</span>
+                                <tr class="bg-white hover:bg-slate-50 border-t border-slate-200">
+                                    <td class="px-2.5 pt-3 pb-1.5 font-mono text-slate-500 whitespace-nowrap">${escapeHtml(item.id)}</td>
+                                    <td class="px-2.5 pt-3 pb-1.5 font-bold text-slate-800 whitespace-nowrap">${escapeHtml(item.name)}</td>
+                                    <td class="px-2.5 pt-3 pb-1.5 whitespace-nowrap">
+                                        <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold">${escapeHtml(item.type)}</span>
                                     </td>
-                                    <td class="p-3 text-center">
-                                        <button onclick="approveLeave('${escapeJsArg(item.id)}', '${escapeJsArg(item.name)}', '${escapeJsArg(item.type)}', '${escapeJsArg(item.days)}', '${escapeJsArg(dateRange)}')" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3 py-1.5 rounded-lg shadow text-xs">
+                                    <td class="px-2.5 pt-3 pb-1.5 text-emerald-700 font-bold whitespace-nowrap">${escapeHtml(item.days)} 天</td>
+                                    <td class="px-2.5 pt-3 pb-1.5 whitespace-nowrap">
+                                        <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">一階: ${escapeHtml(item.step1Status)}</span>
+                                        <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 ml-1">二階: ${escapeHtml(item.step2Status)}</span>
+                                    </td>
+                                    <td rowspan="2" class="p-2.5 text-center align-middle whitespace-nowrap border-b border-slate-200">
+                                        <button onclick="approveLeave('${escapeJsArg(item.id)}', '${escapeJsArg(item.name)}', '${escapeJsArg(item.type)}', '${escapeJsArg(item.days)}', '${escapeJsArg(fullRange)}')" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3 py-2 rounded-lg shadow text-xs cursor-pointer">
                                             ✍️ 同意並蓋章
                                         </button>
+                                    </td>
+                                </tr>
+                                <tr class="bg-slate-50/70 border-b border-slate-200">
+                                    <td colspan="5" class="px-2.5 pt-1 pb-3 text-slate-600">
+                                        <div class="flex flex-wrap gap-x-4 gap-y-1">
+                                            <span title="${escapeHtml(fullRange)}">📅 <strong class="text-slate-700">請假時間：</strong>${escapeHtml(compactRange)}</span>
+                                            <span>📝 <strong class="text-slate-700">事由：</strong>${escapeHtml(item.reason || '（無說明）')}</span>
+                                        </div>
                                     </td>
                                 </tr>
                             `;
                         }).join('');
                     } else {
-                        tbody.innerHTML = `<tr><td colspan="8" class="p-6 text-center text-slate-400">目前沒有需要簽核的假單 🎉</td></tr>`;
+                        tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center text-slate-400">目前沒有需要簽核的假單 🎉</td></tr>`;
                     }
                 })
                 .catch(err => {
-                    tbody.innerHTML = `<tr><td colspan="8" class="p-6 text-center text-rose-500">讀取待審清單失敗：${escapeHtml(err.message)}</td></tr>`;
+                    tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center text-rose-500">讀取待審清單失敗：${escapeHtml(err.message)}</td></tr>`;
                 });
         }
 
