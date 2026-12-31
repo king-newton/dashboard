@@ -961,24 +961,82 @@
                 alert(`✅ 簽核完成！${res.message}`);
 
                 if (step === 1) {
-                    const targetManager = prompt("一階簽核成功！請問要透過 WhatsApp 通知哪位二階主管？\n請輸入：1 (李彥綸-台北) 或 2 (楊添仰-台南)", "1");
+                    const targetManager = prompt("一階簽核成功！請問要透過哪位二階主管進行通知？\n請輸入：1 (李彥綸-台北) 或 2 (楊添仰-台南)", "1");
                     let nextManagerName = "";
                     
                     if (targetManager === "1") nextManagerName = "李彥綸";
                     else if (targetManager === "2") nextManagerName = "楊添仰";
 
                     if (nextManagerName) {
-                        const waText = encodeURIComponent(
-                            `【請假二階簽核通知】\n一階主管 ${managerName} 已核准。\n申請同仁：${applicantName}\n假別：${leaveType} (${leaveDays}天)\n時間：${leaveDateRange || '-'}\n單號：${leaveId}\n請 ${nextManagerName} 主管至系統進行二階最終核准。`
-                        );
-                        const nextPhone = MANAGER_PHONES[nextManagerName] || "";
-                        const waUrl = nextPhone ? `https://wa.me/${nextPhone}?text=${waText}` : `https://api.whatsapp.com/send?text=${waText}`;
-                        window.open(waUrl, '_blank');
+                        const waText = `【請假二階簽核通知】\n一階主管 ${managerName} 已核准。\n申請同仁：${applicantName}\n假別：${leaveType} (${leaveDays}天)\n時間：${leaveDateRange || '-'}\n單號：${leaveId}\n請 ${nextManagerName} 主管至系統進行二階最終核准。`;
+                        showNotificationModal(`通知二階主管：${nextManagerName}`, waText, MANAGER_PHONES[nextManagerName] || "");
                     }
+                } else if (step === 2) {
+                    const waText = `【請假最終核准通知】\n您的請假單已由二階主管 ${managerName} 完成最終核准！\n申請同仁：${applicantName}\n假別：${leaveType} (${leaveDays}天)\n時間：${leaveDateRange || '-'}\n單號：${leaveId}`;
+                    showNotificationModal(`通知申請人：${applicantName}`, waText, "");
                 }
 
                 loadPendingLeaves();
+            })
+            .catch(err => {
+                alert(`⚠️ 簽核請求失敗：${err.message}`);
             });
+        }
+    </script>
+
+
+    <!-- 簽核完成通知彈窗（避免瀏覽器封鎖 window.open 導致沒跳出訊息） -->
+    <div id="notifyModal" class="fixed inset-0 bg-slate-900/50 hidden items-center justify-center p-4 z-50">
+        <div class="bg-white rounded-2xl shadow-xl max-w-md w-full p-5 space-y-4 border border-slate-200">
+            <div class="flex justify-between items-center border-b pb-2.5">
+                <h3 id="notifyModalTitle" class="font-bold text-slate-800 text-base">發送簽核通知</h3>
+                <button type="button" onclick="closeNotificationModal()" class="text-slate-400 hover:text-slate-600 text-lg font-bold cursor-pointer">✕</button>
+            </div>
+            <textarea id="notifyModalText" rows="6" readonly class="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs text-slate-700 leading-relaxed outline-none"></textarea>
+            <div class="flex flex-col sm:flex-row gap-2.5">
+                <button type="button" onclick="copyNotificationText()" class="flex-1 bg-slate-700 hover:bg-slate-800 text-white font-bold py-2.5 px-4 rounded-xl text-xs transition cursor-pointer">
+                    📋 複製通知文字
+                </button>
+                <a id="notifyModalWaLink" href="#" target="_blank" rel="noopener noreferrer" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 px-4 rounded-xl text-xs text-center transition">
+                    💬 開啟通知傳送
+                </a>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        function showNotificationModal(title, messageText, phone) {
+            const modal = document.getElementById('notifyModal');
+            document.getElementById('notifyModalTitle').textContent = title;
+            document.getElementById('notifyModalText').value = messageText;
+            const encoded = encodeURIComponent(messageText);
+            const waUrl = phone ? `https://wa.me/${phone}?text=${encoded}` : `https://api.whatsapp.com/send?text=${encoded}`;
+            document.getElementById('notifyModalWaLink').href = waUrl;
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeNotificationModal() {
+            const modal = document.getElementById('notifyModal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        function copyNotificationText() {
+            const textEl = document.getElementById('notifyModalText');
+            textEl.select();
+            textEl.setSelectionRange(0, 99999);
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(textEl.value).then(() => {
+                    alert("已複製通知訊息，可直接貼上傳送！");
+                }).catch(() => {
+                    document.execCommand('copy');
+                    alert("已複製通知訊息，可直接貼上傳送！");
+                });
+            } else {
+                document.execCommand('copy');
+                alert("已複製通知訊息，可直接貼上傳送！");
+            }
         }
     </script>
 
